@@ -958,10 +958,14 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
         let heading = NSMenuItem(title: model.active != nil ? "Enjoy your breather" : model.stateText, action: nil, keyEquivalent: ""); menu.addItem(heading)
         menu.addItem(.separator())
         add(menu, "Show Breather", #selector(showWindow))
-        if model.active == nil, let next = model.nextPlan {
-            let name = next.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = name.lowercased() == "break" || name.lowercased().hasSuffix(" break") ? name : "\(name) Break"
-            add(menu, "Take \(title) now", #selector(takeBreak))
+        if model.active == nil {
+            for plan in model.preferences.plans {
+                let name = plan.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = name.lowercased() == "break" || name.lowercased().hasSuffix(" break") ? name : "\(name) Break"
+                let item = NSMenuItem(title: "Take \(title) now", action: #selector(takePlan(_:)), keyEquivalent: "")
+                item.target = self; item.representedObject = plan.id.uuidString
+                menu.addItem(item)
+            }
         }
         if model.scheduler.paused { add(menu, "Resume breaks", #selector(resume)) }
         else if model.canPause {
@@ -973,7 +977,11 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
         add(menu, "Quit Breather", #selector(quit))
     }
     func add(_ menu: NSMenu, _ title: String, _ action: Selector) { let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item) }
-    @objc func takeBreak() { if let plan = model.nextPlan { model.begin(plan) } }
+    @objc func takePlan(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String, let id = UUID(uuidString: value),
+              let plan = model.preferences.plans.first(where: { $0.id == id }) else { return }
+        model.begin(plan)
+    }
     @objc func postponeFirst() { model.deferNext(model.preferences.postpone1) }
     @objc func postponeSecond() { model.deferNext(model.preferences.postpone2) }
     @objc func skip() { model.skipNext() }
@@ -1527,6 +1535,7 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
                 return
             }
             if CommandLine.arguments.contains("--break-pause-test") {
+                self.verifyStatusBreakChoices()
                 self.verifyBreakPauses { NSApp.terminate(nil) }
                 return
             }
@@ -1726,6 +1735,42 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
             completion()
         }
     }
+    func verifyStatusBreakChoices() {
+        let preferences = model.preferences, scheduler = model.scheduler, history = model.history, record = model.record
+        let start = model.onStart, end = model.onEnd, dismiss = model.onDismiss
+        model.onStart = nil; model.onEnd = nil; model.onDismiss = nil
+        defer {
+            model.cancelActiveBreak()
+            model.preferences = preferences; model.scheduler = scheduler; model.history = history; model.record = record
+            model.onStart = start; model.onEnd = end; model.onDismiss = dismiss
+            model.saveRecord(); model.saveSchedule(); updateStatus()
+        }
+        let menu = NSMenu(); menuNeedsUpdate(menu)
+        let choices = menu.items.filter { $0.action == #selector(takePlan(_:)) }
+        testCheck(choices.map(\.title) == ["Take Normal Break now", "Take Quick Break now"], "Both break choices must appear instead of one upcoming-break action")
+        for plan in preferences.plans {
+            model.scheduler.reset(model.preferences.plans)
+            for other in preferences.plans { model.scheduler.remaining[other.id] = other.id == plan.id ? 1000 : 1 }
+            testCheck(model.nextPlan?.id != plan.id, "The selected break must differ from the upcoming one in this check")
+            let index = menu.items.firstIndex { ($0.representedObject as? String) == plan.id.uuidString }
+            testCheck(index != nil, "Every configured break must have a direct menu action")
+            menu.performActionForItem(at: index!)
+            testCheck(model.active == plan && model.secondsLeft == plan.duration, "A menu choice must start its exact break with saved settings")
+            let activeMenu = NSMenu(); menuNeedsUpdate(activeMenu)
+            testCheck(!activeMenu.items.contains { $0.action == #selector(takePlan(_:)) }, "No start choices may appear during an active break")
+            if let other = choices.first(where: { ($0.representedObject as? String) != plan.id.uuidString }) { takePlan(other) }
+            testCheck(model.active == plan, "A stale choice cannot replace an active break")
+            model.cancelActiveBreak()
+        }
+        model.preferences.plans[0].enabled = false; model.scheduler.paused = true
+        menu.performActionForItem(at: menu.items.firstIndex { ($0.representedObject as? String) == preferences.plans[0].id.uuidString }!)
+        testCheck(model.active?.id == preferences.plans[0].id, "Manual menu starts must work while automatic scheduling is disabled or paused")
+        model.cancelActiveBreak(); model.sleeping = true
+        takePlan(choices[0]); model.sleeping = false
+        testCheck(model.active == nil, "A menu choice cannot start a break while asleep")
+        testCheck(!window.isVisible && !NSApp.isActive, "Menu command checks must stay in the background")
+        print("Menu break choices passed: both named options, exact plan selection independent of upcoming break, active-break protection, disabled/paused manual starts, and sleep protection")
+    }
     func verifyStatusMenu(_ completion: @escaping () -> Void) {
         let menu = statusCommands!
         let savedPreferences = model.preferences, savedScheduler = model.scheduler
@@ -1842,8 +1887,10 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
                 let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: keyboard.panels[depth].windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
                 keyboard.handleKey(event, depth: depth)
             }
-            // Show, Take now, Pause; right opens the choices, left returns.
-            key(125); key(125); key(125); key(124)
+            // Navigate over Show and every break choice to Pause.
+            let steps = menu.items.prefix(pauseIndex + 1).filter { $0.isEnabled && ($0.action != nil || $0.submenu != nil) }.count
+            for _ in 0..<steps { key(125) }
+            key(124)
             testCheck(keyboard.panels.count == 2, "Arrow keys must navigate into pause choices")
             key(123, depth: 1)
             testCheck(keyboard.panels.count == 1, "Left arrow must return to the parent menu")

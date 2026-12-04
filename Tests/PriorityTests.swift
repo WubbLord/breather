@@ -5,6 +5,26 @@ import Foundation
         func expect(_ value: Bool, _ message: String) { testCheck(value, message) }
         var p = Preferences()
         let normal = p.plans[0], quick = p.plans[1]
+        let collisions: [(Double, Double, UUID)] = [(300, 51, normal.id), (351, 51, normal.id), (352, 51, quick.id), (0, 0, normal.id)]
+        for (normalLeft, quickLeft, expected) in collisions {
+            var forecast = Scheduler(); forecast.reset(p.plans)
+            forecast.remaining[normal.id] = normalLeft; forecast.remaining[quick.id] = quickLeft
+            let untouched = forecast.remaining
+            expect(forecast.next(p.plans)?.id == expected, "Upcoming must account for the priority collision window, including its exact boundary")
+            expect(forecast.remaining == untouched, "Forecasting must not advance, skip, or reset countdowns")
+            var actual: BreakPlan?
+            for _ in 0..<1000 {
+                actual = forecast.tick(seconds: 1, idle: 0, preferences: p)
+                if actual != nil { break }
+            }
+            expect(actual?.id == expected, "The predicted break must match the first break actually delivered")
+        }
+        var pausedForecast = Scheduler(); pausedForecast.reset(p.plans)
+        pausedForecast.remaining[normal.id] = 300; pausedForecast.remaining[quick.id] = 51
+        pausedForecast.pauseBreak(normal.id)
+        expect(pausedForecast.next(p.plans)?.id == quick.id, "A paused higher-priority break must not suppress the forecast")
+        pausedForecast.resumeBreak(normal.id); pausedForecast.postpone(normal, minutes: 1)
+        expect(pausedForecast.next(p.plans)?.id == normal.id, "A postponed higher-priority break must remain upcoming")
         var s = Scheduler(); s.reset(p.plans)
         s.remaining[normal.id] = 600
         s.finish(quick, plans: p.plans, elapsed: 20)

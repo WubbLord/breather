@@ -218,7 +218,17 @@ struct Scheduler {
         return counting
     }
     func next(_ plans: [BreakPlan]) -> BreakPlan? {
-        countingPlans(plans).min { remaining[$0.id, default: $0.interval] < remaining[$1.id, default: $1.interval] }
+        // A shorter countdown may be suppressed at its deadline by the
+        // five-minute priority window. Forecast the break that will be shown.
+        countingPlans(plans).filter {
+            !suppressedByHigherPriority($0, plans: plans, after: max(0, remaining[$0.id, default: $0.interval]))
+        }.min { remaining[$0.id, default: $0.interval] < remaining[$1.id, default: $1.interval] }
+    }
+    private func suppressedByHigherPriority(_ plan: BreakPlan, plans: [BreakPlan], after delay: Double) -> Bool {
+        guard let index = plans.firstIndex(where: { $0.id == plan.id }) else { return false }
+        return plans[..<index].contains {
+            $0.enabled && !isBreakPaused($0.id) && timeUntilStart($0, plans: plans) <= delay + 300
+        }
     }
     mutating func tick(seconds dt: Double, idle: Double, preferences p: Preferences, excluded: Bool = false, available: Bool = true, now: Date = Date()) -> BreakPlan? {
         synchronize(p.plans)
@@ -244,8 +254,7 @@ struct Scheduler {
             return nil
         }
         // Keep the five-minute collision window, using the user's priority order.
-        let candidateIndex = p.plans.firstIndex(where: { $0.id == candidate.id })!
-        if p.plans[..<candidateIndex].contains(where: { $0.enabled && !isBreakPaused($0.id) && timeUntilStart($0, plans: p.plans) <= 300 }) {
+        if suppressedByHigherPriority(candidate, plans: p.plans, after: 0) {
             skip(candidate)
             return nil
         }

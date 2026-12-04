@@ -926,7 +926,6 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
         // detached/hidden remote Control Center item and trusting isVisible.
         if status == nil { makeStatusItem() }
         if !status.isVisible { status.isVisible = true }
-        guard !statusMenuOpen else { return }
         let text: String
         if model.scheduler.paused { text = "Paused" }
         else if model.active != nil { text = clockText(model.secondsLeft) }
@@ -940,6 +939,9 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
         let tooltip = "Breather · " + model.stateText
         if status.button?.title != title { status.button?.title = title }
         if status.button?.toolTip != tooltip { status.button?.toolTip = tooltip }
+        if let presenter = statusMenuPresenter, let button = status.button, let anchorWindow = button.window {
+            presenter.updateAnchor(anchorWindow.convertToScreen(button.convert(button.bounds, to: nil)))
+        }
     }
     func menuWillOpen(_ menu: NSMenu) {
         if menu === statusCommands { statusMenuOpen = true }
@@ -952,7 +954,7 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         // AppKit forbids changing menu structure inside menuWillOpen/menuDidClose.
-        // Keep the open menu and its status-item anchor stable until tracking ends.
+        // Keep open commands stable; the independent status-button clock stays live.
         guard !statusMenuOpen || menu !== statusCommands else { return }
         menu.removeAllItems()
         let headingTitle = model.active != nil ? "Enjoy your breather" :
@@ -1793,12 +1795,12 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
         let preparedItems = menu.items.map { ObjectIdentifier($0) }
         menuWillOpen(menu)
         testCheck(menu.items.map { ObjectIdentifier($0) } == preparedItems, "Opening a menu must not rebuild its items")
-        let frozenTitle = status.button!.title
+        let previousTitle = status.button!.title
         model.scheduler.remaining[model.nextPlan!.id]! -= 2
         updateStatus(); menuNeedsUpdate(menu)
-        testCheck(status.button!.title == frozenTitle && menu.items.map { ObjectIdentifier($0) } == preparedItems, "Open menu contents and the status-item anchor must stay stable")
+        testCheck(status.button!.title != previousTitle && menu.items.map { ObjectIdentifier($0) } == preparedItems, "The countdown must update without rebuilding open menu commands")
         menuDidClose(menu)
-        testCheck(status.button!.title != frozenTitle && !statusMenuOpen, "Closing the menu must immediately restore the latest countdown")
+        testCheck(status.button!.title == " " + clockText(model.nextSeconds) && !statusMenuOpen, "Closing the menu must retain the latest countdown")
         if #available(macOS 27.0, *) {
             model.preferences = savedPreferences; model.scheduler = savedScheduler
             model.saveSchedule(); updateStatus()
@@ -1823,7 +1825,7 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
                 let ids = menu.items.map { ObjectIdentifier($0) }
                 if visibleItems == nil { visibleItems = ids }
                 self.menuNeedsUpdate(menu)
-                testCheck(ids == visibleItems && self.status.button!.title == popupTitle, "Real popup tracking must preserve menu items and button text")
+                testCheck(ids == visibleItems && self.status.button!.title == " " + clockText(self.model.nextSeconds), "Real popup tracking must preserve commands while displaying the current countdown")
             }
             let close = menuTimer(1.4, repeats: false) { menu.cancelTrackingWithoutAnimation() }
             RunLoop.main.add(check, forMode: .common); RunLoop.main.add(close, forMode: .common)
@@ -1877,17 +1879,20 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
         presenter.choose(pauseIndex)
         testCheck(presenter.panels.count == 2 && presenter.panels.allSatisfy { $0.isVisible && $0.isOnActiveSpace }, "Pause choices must open in their own eligible submenu")
         let submenu = presenter.panels[1]
+        let panelFrames = presenter.panels.map(\.frame)
+        let registeredItem = status
         snapshot(panel.contentView!, name: "status-menu-popup")
         snapshot(submenu.contentView!, name: "status-menu-pause")
         testCheck(presenter.contains(NSPoint(x: submenu.frame.midX, y: submenu.frame.midY)), "Clicks in a submenu must keep the menu open")
         let items = menu.items.map { ObjectIdentifier($0) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            testCheck(ticks >= 3 && self.model.nextSeconds < 122.5 && self.status.button!.title == label, "Scheduling must continue while the open menu label stays stable")
+            testCheck(ticks >= 3 && self.model.nextSeconds < 122.5 && self.status.button!.title != label && self.status.button!.title == " " + clockText(self.model.nextSeconds), "The displayed countdown must advance while the dropdown and submenu stay open")
+            testCheck(self.status === registeredItem && self.statusMenuPresenter === presenter && presenter.panels.map(\.frame) == panelFrames && presenter.panels.allSatisfy(\.isVisible), "Countdown updates must retain the registration and keep both popup windows stationary and open")
             self.menuNeedsUpdate(menu)
             testCheck(menu.items.map { ObjectIdentifier($0) } == items, "Ticks must not rebuild open commands")
             presenter.dismissIfOutside(NSPoint(x: -100_000, y: -100_000))
             testCheck(self.statusMenuPresenter == nil && !self.statusMenuOpen && !panel.isVisible && !submenu.isVisible, "Clicking away must dismiss both menu levels")
-            testCheck(self.status.button!.title != label, "Dismissal must refresh the countdown immediately")
+            testCheck(self.status.button!.title == " " + clockText(self.model.nextSeconds), "Dismissal must retain the current countdown")
             self.status.button!.performClick(nil)
             testCheck(self.statusMenuPresenter != nil, "The timer must reopen the popup after dismissal")
             let keyboard = self.statusMenuPresenter!

@@ -54,6 +54,9 @@ import AppKit
     func contains(_ point: NSPoint) -> Bool {
         anchor.contains(point) || panels.contains { $0.frame.contains(point) }
     }
+    // Refresh click-away hit testing when the live label changes width, without
+    // moving an open menu beneath the pointer.
+    func updateAnchor(_ rect: NSRect) { anchor = rect }
     func dismissIfOutside(_ point: NSPoint) { if !contains(point) { close() } }
 
     private func trim(after depth: Int) {

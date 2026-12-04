@@ -955,13 +955,14 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
         // Keep the open menu and its status-item anchor stable until tracking ends.
         guard !statusMenuOpen || menu !== statusCommands else { return }
         menu.removeAllItems()
-        let heading = NSMenuItem(title: model.active != nil ? "Enjoy your breather" : model.stateText, action: nil, keyEquivalent: ""); menu.addItem(heading)
+        let headingTitle = model.active != nil ? "Enjoy your breather" :
+            model.nextPlan.map { "Upcoming: \(menuBreakTitle($0))" } ?? "No upcoming break"
+        let heading = NSMenuItem(title: headingTitle, action: nil, keyEquivalent: ""); menu.addItem(heading)
         menu.addItem(.separator())
         add(menu, "Show Breather", #selector(showWindow))
         if model.active == nil {
             for plan in model.preferences.plans {
-                let name = plan.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let title = name.lowercased() == "break" || name.lowercased().hasSuffix(" break") ? name : "\(name) Break"
+                let title = menuBreakTitle(plan)
                 let item = NSMenuItem(title: "Take \(title) now", action: #selector(takePlan(_:)), keyEquivalent: "")
                 item.target = self; item.representedObject = plan.id.uuidString
                 menu.addItem(item)
@@ -975,6 +976,10 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
         menu.addItem(.separator())
         add(menu, "Hide menu bar timer", #selector(hideMenuBarTimer))
         add(menu, "Quit Breather", #selector(quit))
+    }
+    private func menuBreakTitle(_ plan: BreakPlan) -> String {
+        let name = plan.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.lowercased() == "break" || name.lowercased().hasSuffix(" break") ? name : "\(name) Break"
     }
     func add(_ menu: NSMenu, _ title: String, _ action: Selector) { let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item) }
     @objc func takePlan(_ sender: NSMenuItem) {
@@ -1752,11 +1757,14 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
             model.scheduler.reset(model.preferences.plans)
             for other in preferences.plans { model.scheduler.remaining[other.id] = other.id == plan.id ? 1000 : 1 }
             testCheck(model.nextPlan?.id != plan.id, "The selected break must differ from the upcoming one in this check")
+            let updated = NSMenu(); menuNeedsUpdate(updated)
+            testCheck(updated.items.first?.title == "Upcoming: \(menuBreakTitle(model.nextPlan!))", "The heading must follow the next countdown rather than the chosen manual break")
             let index = menu.items.firstIndex { ($0.representedObject as? String) == plan.id.uuidString }
             testCheck(index != nil, "Every configured break must have a direct menu action")
             menu.performActionForItem(at: index!)
             testCheck(model.active == plan && model.secondsLeft == plan.duration, "A menu choice must start its exact break with saved settings")
             let activeMenu = NSMenu(); menuNeedsUpdate(activeMenu)
+            testCheck(activeMenu.items.first?.title == "Enjoy your breather", "An active break must retain its active heading")
             testCheck(!activeMenu.items.contains { $0.action == #selector(takePlan(_:)) }, "No start choices may appear during an active break")
             if let other = choices.first(where: { ($0.representedObject as? String) != plan.id.uuidString }) { takePlan(other) }
             testCheck(model.active == plan, "A stale choice cannot replace an active break")
